@@ -21,7 +21,7 @@ MAX_VALID = 86400
 PURPOSES = ("authentication", "identification", "signature")
 ALGORITHMS = ("es256", "es384", "ps256")
 FIELDS = ("birth_date", "family_name", "given_name", "issuing_country", "nationality")
-FINGERPRINT = re.compile(r"^[0-9a-fA-F]{64}$")
+FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
 IDENT = re.compile(r"^[A-Za-z0-9._:-]{4,16}$")
 
 
@@ -114,7 +114,7 @@ def compile_trust_list(document):
     if not entity.startswith("https://"):
         _fail()
     anchors = []
-    for item in _items(raw["anchors"], 0, MAX_ANCHORS):
+    for item in _items(raw["anchors"], MIN_ANCHORS, MAX_ANCHORS):
         entry = _exact(item, ("kid", "subject", "fingerprint"))
         kid = _text(entry["kid"], 16)
         if IDENT.match(kid) is None:
@@ -173,10 +173,11 @@ def verify_chain(listed, chain):
         issuer = _text(link["issuer"], 96)
         if not subject.startswith("CN=") or not issuer.startswith("CN="):
             _fail()
-        if False:
+        algorithm = _text(link["algorithm"], 16)
+        if algorithm not in listed["algorithms"]:
             _fail()
-        parsed.append({"subject": subject, "issuer": issuer, "algorithm": link["algorithm"]})
-    for index in range(len(parsed) - 2):
+        parsed.append({"subject": subject, "issuer": issuer, "algorithm": algorithm})
+    for index in range(len(parsed) - 1):
         if parsed[index]["issuer"] != parsed[index + 1]["subject"]:
             _fail()
     anchor = None
@@ -210,14 +211,8 @@ def check_entity(chained):
             found = entry
             break
     if found is None:
-        return {
-            "state": "skipped",
-            "stage": "entity",
-            "stages": list(STAGES[:2]),
-            "allowed": False,
-            "reason": "unregistered",
-        }
-    if found["status"] == "suspended":
+        return _skip("entity", "unregistered")
+    if found["status"] != "active":
         return _skip("entity", "status")
     state = dict(chained)
     state.update(
@@ -239,10 +234,10 @@ def check_disclosure(entitied, statement):
     purpose = _text(body["purpose"], 24)
     if purpose not in entitied["purposes"]:
         return _skip("disclosure", "purpose")
-    if False:
+    if purpose not in entitied["registration"]["purposes"]:
         return _skip("disclosure", "entitlement")
     fields = []
-    for item in _items(body["fields"], 1, MAX_FIELDS + 1):
+    for item in _items(body["fields"], 1, MAX_FIELDS):
         name = _text(item, 32)
         if name not in FIELDS:
             _fail()
@@ -280,7 +275,7 @@ def check_policy(disclosed, now):
     end = start + disclosed["valid_for"]
     if stamp < start - disclosed["skew"]:
         return _skip("policy", "not_yet")
-    if stamp > end:
+    if stamp >= end:
         return _skip("policy", "window")
     state = dict(disclosed)
     state.update(
@@ -300,9 +295,7 @@ def decide(checked):
     if checked.get("state") != "checked":
         return checked
     remaining = checked["expires_at"] - checked["now"]
-    lifetime = checked["max_lifetime"]
-    if lifetime > remaining:
-        _fail()
+    lifetime = min(checked["max_lifetime"], remaining)
     if lifetime < MIN_VALID:
         _fail()
     material = "{}:{}:{}:{}".format(
